@@ -78,6 +78,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--skip-train", action="store_true")
     p.add_argument("--synth-prob", type=float, default=0.2)
     p.add_argument("--answer-boost", type=float, default=1.0)
+    p.add_argument("--pack-synth", action="store_true")
     p.add_argument("--skip-test1", action="store_true")
     p.add_argument("--skip-test3", action="store_true")
     p.add_argument("--skip-test4", action="store_true")
@@ -450,8 +451,12 @@ def run_self_check() -> Dict[str, float]:
 # Data prep + synthetic memory samples
 # ----------------------------------------------------------------------
 def _code(rng: np.random.Generator, heldout: bool) -> str:
-    first = int(rng.integers(8, 10)) if heldout else int(rng.integers(0, 8))
-    return str(first) + "".join(str(int(d)) for d in rng.integers(0, 10, size=3))
+    """Sample a 4-digit code using a disjoint sum-mod-5 split with uniform digit priors."""
+    target_mod = bool(heldout)
+    while True:
+        digits = rng.integers(0, 10, size=4)
+        if (int(digits.sum()) % 5 == 0) == target_mod:
+            return "".join(str(int(d)) for d in digits)
 
 
 def _slice(rng: np.random.Generator, arr: np.ndarray, n: int) -> bytes:
@@ -466,19 +471,15 @@ def _slice(rng: np.random.Generator, arr: np.ndarray, n: int) -> bytes:
     return a[s:s + n].tobytes()
 
 
-def synth_sample(rng: np.random.Generator, train_arr: np.ndarray, seq_len: int,
-                 return_mask: bool = False):
-    target = int(seq_len) + 1
-    if rng.random() < 0.6:
+def _make_episode(rng: np.random.Generator, train_arr: np.ndarray,
+                  flen: Optional[int], target: int, pack_long: bool,
+                  niah_prob: float) -> Tuple[bytes, int]:
+    """Construct one NIAH or dual-story QA segment and return (bytes, answer_offset)."""
+    if rng.random() < niah_prob:
         code = _code(rng, False)
         head = f" Remember the number {code}. ".encode()
         qpre = b" The number is "
-        suffix = code.encode() + b".\n"
-        fixed = len(head) + len(qpre) + len(suffix)
-        max_fill = max(0, target - fixed)
-        flen = min(int(rng.integers(32, 341)), max_fill) if max_fill >= 32 else max_fill
-        text = head + _slice(rng, train_arr, flen) + qpre + suffix
-        suffix_start = len(head) + flen + len(qpre)
+        ans = code.encode()
     else:
         ids = rng.choice(len(TRAIN_OBJS), size=2, replace=False)
         oa, ob = TRAIN_OBJS[int(ids[0])], TRAIN_OBJS[int(ids[1])]
@@ -488,23 +489,44 @@ def synth_sample(rng: np.random.Generator, train_arr: np.ndarray, seq_len: int,
         to, tc = (oa, ca) if bool(rng.random() < 0.5) else (ob, cb)
         head = f"A: {oa}={ca}. B: {ob}={cb}. ".encode()
         qpre = f"Q: {to}? ".encode()
-        suffix = tc.encode() + b".\n"
-        fixed = len(head) + len(qpre) + len(suffix)
-        max_fill = max(0, target - fixed)
-        flen = min(int(rng.integers(32, 341)), max_fill) if max_fill >= 32 else max_fill
-        text = head + _slice(rng, train_arr, flen) + qpre + suffix
-        suffix_start = len(head) + flen + len(qpre)
-    arr = np.frombuffer(text, dtype=np.uint8).copy()
-    if arr.shape[0] < target:
-        pad = np.frombuffer(_slice(rng, train_arr, target - arr.shape[0]), dtype=np.uint8)
-        arr = np.concatenate([arr, pad])
-    arr = arr[:target].astype(np.uint8)
+        ans = tc.encode()
+    tail = b".\n"
+    if flen is None:
+        max_fill = max(0, target - len(head) - len(qpre) - len(ans) - len(tail))
+        if pack_long and max_fill >= 64:
+            flen = int(rng.integers(min(96, max_fill), max_fill + 1))
+        else:
+            flen = min(int(rng.integers(32, 341)), max_fill) if max_fill >= 32 else max_fill
+    prefix = head + _slice(rng, train_arr, int(flen)) + qpre
+    return prefix + ans + tail, len(prefix)
+
+
+def synth_sample(rng: np.random.Generator, train_arr: np.ndarray, seq_len: int,
+                 return_mask: bool = False, pack_curriculum: bool = False):
+    target = int(seq_len) + 1
+    buf = bytearray()
+    ans_spans: List[Tuple[int, int]] = []
+    if pack_curriculum and rng.random() < 0.55:
+        hi = max(16, min(160, target // 3))
+        while len(buf) < target - 54:
+            flen = int(rng.integers(4, hi + 1))
+            seg, off = _make_episode(rng, train_arr, flen, target, False, niah_prob=0.65)
+            ans_spans.append((len(buf) + off, len(buf) + off + 4))
+            buf.extend(seg)
+    else:
+        seg, off = _make_episode(rng, train_arr, None, target, pack_curriculum, niah_prob=0.6)
+        ans_spans.append((off, off + 4))
+        buf.extend(seg)
+    if len(buf) < target:
+        buf.extend(_slice(rng, train_arr, target - len(buf)))
+    arr = np.frombuffer(bytes(buf[:target]), dtype=np.uint8).copy()
     if not return_mask:
         return arr
     mask = np.zeros(target, dtype=np.uint8)
-    start = max(0, min(int(suffix_start), target))
-    end = max(start, min(target, int(suffix_start) + 4))
-    mask[start:end] = 1
+    for s, e in ans_spans:
+        cs = max(0, min(int(s), target))
+        ce = max(cs, min(target, int(e)))
+        mask[cs:ce] = 1
     return arr, mask
 
 
@@ -560,6 +582,7 @@ def train_model(model: BrainLM, args: argparse.Namespace, train_arr: np.ndarray,
     bs, sl = int(args.batch_size), int(args.seq_len)
     synth_prob = float(args.synth_prob)
     answer_boost = float(args.answer_boost)
+    pack_synth = bool(getattr(args, "pack_synth", False))
     for step in range(steps):
         xs = np.empty((bs, sl), dtype=np.int64)
         ys = np.empty((bs, sl), dtype=np.int64)
@@ -567,7 +590,9 @@ def train_model(model: BrainLM, args: argparse.Namespace, train_arr: np.ndarray,
         synth_mask = np.zeros((bs, sl), dtype=bool)
         for i in range(bs):
             if rng.random() < synth_prob:
-                arr, mask = synth_sample(rng, train_arr, sl, return_mask=True)
+                arr, mask = synth_sample(
+                    rng, train_arr, sl, return_mask=True, pack_curriculum=pack_synth,
+                )
                 ans = mask[1:sl + 1] > 0
                 synth_mask[i] = ans
                 weights[i][ans] = answer_boost
@@ -1095,6 +1120,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "init_dir": str(args.init_dir),
             "synth_prob": float(args.synth_prob),
             "answer_boost": float(args.answer_boost),
+            "pack_synth": bool(args.pack_synth),
             "skip_test1": bool(args.skip_test1),
             "skip_test3": bool(args.skip_test3),
             "skip_test4": bool(args.skip_test4),
