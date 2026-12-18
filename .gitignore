@@ -1,0 +1,22 @@
+# Python & virtualenvs
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Datasets, checkpoints & large artifacts
+data/
+checkpoints*/
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.zip
+*.tar.gz
+
+# Logs & temp
+*.log
+.DS_Store

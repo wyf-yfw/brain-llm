@@ -1,0 +1,533 @@
+{
+  "meta": {
+    "preset": "cpu_micro",
+    "archs": [
+      "tf",
+      "brain_pure",
+      "brain_hybrid"
+    ],
+    "steps": 350,
+    "batch_size": 16,
+    "seq_len": 256,
+    "lr": 0.0015,
+    "max_bytes": 6000000,
+    "bench_lengths": [
+      512,
+      2048,
+      4096
+    ],
+    "decode_tokens": 48,
+    "seed": 42,
+    "consolidate": true,
+    "device": "cpu",
+    "device_name": "CPU",
+    "dtype": "float32",
+    "runtime": {
+      "device": "cpu",
+      "device_name": "CPU",
+      "dtype": "float32",
+      "amp": false,
+      "grad_scaler": false,
+      "bf16_supported": false,
+      "cpu_threads": 8,
+      "cpu_count": 20,
+      "torch_version": "2.16.0+cpu",
+      "torch_cuda_version": null
+    },
+    "dataset": {
+      "path": "/home/wyf/brain/data/tinystories_valid.txt",
+      "train_bytes": 5520000,
+      "val_probe_bytes": 240000,
+      "val_eval_bytes": 240000,
+      "eval_batches": 8,
+      "probe_batches": 8
+    },
+    "timestamp": "2026-12-18 11:50:27",
+    "out_json": "/home/wyf/brain/results/cpu_micro_benchmark.json",
+    "total_elapsed_s": 224.49904976499965
+  },
+  "archs": {
+    "tf": {
+      "config": {
+        "arch": "tf",
+        "vocab_size": 256,
+        "d_model": 160,
+        "n_layers": 4,
+        "n_heads": 4,
+        "d_ff": 448,
+        "n_microcolumns": 16,
+        "d_mc": 48,
+        "top_k": 8,
+        "window_size": 128,
+        "hybrid_attn_layers": [
+          2
+        ],
+        "chunk_size": 32,
+        "max_seq_len": 8192,
+        "dropout": 0.0
+      },
+      "params": {
+        "total_params": 1312160,
+        "active_params": 1312160
+      },
+      "microcolumns": [],
+      "train": {
+        "steps": 350,
+        "final_loss": 1.2520085573196411,
+        "elapsed_s": 24.107278126990423,
+        "tokens": 1433600,
+        "tok_per_s": 59467.51816808993,
+        "history": [
+          {
+            "step": 1,
+            "loss": 5.628819942474365
+          },
+          {
+            "step": 43,
+            "loss": 2.235682964324951
+          },
+          {
+            "step": 86,
+            "loss": 1.823402762413025
+          },
+          {
+            "step": 129,
+            "loss": 1.5583529472351074
+          },
+          {
+            "step": 172,
+            "loss": 1.3935407400131226
+          },
+          {
+            "step": 215,
+            "loss": 1.4145638942718506
+          },
+          {
+            "step": 258,
+            "loss": 1.2147984504699707
+          },
+          {
+            "step": 301,
+            "loss": 1.3091169595718384
+          },
+          {
+            "step": 344,
+            "loss": 1.2377856969833374
+          },
+          {
+            "step": 350,
+            "loss": 1.2520085573196411
+          }
+        ],
+        "warmup_steps": 18,
+        "weight_decay": 0.05,
+        "grad_clip": 1.0,
+        "replay_samples": 0
+      },
+      "eval_before": {
+        "loss": 1.2339209616184235,
+        "ppl": 3.4346703792841438,
+        "bpb": 1.7801716521758406
+      },
+      "sample": {
+        "prompt": "Once upon a time, a little ",
+        "text": "Once upon a time, a little boy named Sue were knew mirep. She could with other and saw him it outside. They had find the ball quirres the fun told ",
+        "continuation": "boy named Sue were knew mirep. She could with other and saw him it outside. They had find the ball quirres the fun told ",
+        "new_bytes": 120
+      },
+      "decode_before": {
+        "512": {
+          "context_length": 512,
+          "decode_tokens": 48,
+          "elapsed_s": 0.02225700399139896,
+          "decode_tok_s": 2156.6244953071496,
+          "ms_per_token": 0.463687583154145,
+          "state_mem_kb": 2560.0
+        },
+        "2048": {
+          "context_length": 2048,
+          "decode_tokens": 48,
+          "elapsed_s": 0.030368694016942754,
+          "decode_tok_s": 1580.5750478838736,
+          "ms_per_token": 0.632681125352974,
+          "state_mem_kb": 10240.0
+        },
+        "4096": {
+          "context_length": 4096,
+          "decode_tokens": 48,
+          "elapsed_s": 0.05248313897754997,
+          "decode_tok_s": 914.5794427526969,
+          "ms_per_token": 1.0933987286989577,
+          "state_mem_kb": 20480.0
+        }
+      },
+      "consolidation": null,
+      "eval_after": null,
+      "decode_after": null
+    },
+    "brain_pure": {
+      "config": {
+        "arch": "brain_pure",
+        "vocab_size": 256,
+        "d_model": 160,
+        "n_layers": 4,
+        "n_heads": 4,
+        "d_ff": 448,
+        "n_microcolumns": 16,
+        "d_mc": 48,
+        "top_k": 8,
+        "window_size": 128,
+        "hybrid_attn_layers": [
+          2
+        ],
+        "chunk_size": 32,
+        "max_seq_len": 8192,
+        "dropout": 0.0
+      },
+      "params": {
+        "total_params": 2047712,
+        "active_params": 1310432
+      },
+      "microcolumns": [
+        14,
+        14,
+        14,
+        14
+      ],
+      "train": {
+        "steps": 350,
+        "final_loss": 1.0938040018081665,
+        "elapsed_s": 74.81974674999947,
+        "tokens": 1433600,
+        "tok_per_s": 19160.717087030374,
+        "history": [
+          {
+            "step": 1,
+            "loss": 5.5924811363220215
+          },
+          {
+            "step": 43,
+            "loss": 1.8721742630004883
+          },
+          {
+            "step": 86,
+            "loss": 1.4754002094268799
+          },
+          {
+            "step": 129,
+            "loss": 1.324479579925537
+          },
+          {
+            "step": 172,
+            "loss": 1.192611575126648
+          },
+          {
+            "step": 215,
+            "loss": 1.2241809368133545
+          },
+          {
+            "step": 258,
+            "loss": 1.095299243927002
+          },
+          {
+            "step": 301,
+            "loss": 1.1474014520645142
+          },
+          {
+            "step": 344,
+            "loss": 1.0878416299819946
+          },
+          {
+            "step": 350,
+            "loss": 1.0938040018081665
+          }
+        ],
+        "warmup_steps": 18,
+        "weight_decay": 0.05,
+        "grad_clip": 1.0,
+        "replay_samples": 128
+      },
+      "eval_before": {
+        "loss": 1.0912805199623108,
+        "ppl": 2.9780851294328063,
+        "bpb": 1.5743849943683552
+      },
+      "sample": {
+        "prompt": "Once upon a time, a little ",
+        "text": "Once upon a time, a little boy named Sam were happy to play with the sted. But he was very happy and said, \"Why felt the ball in their tree. They w",
+        "continuation": "boy named Sam were happy to play with the sted. But he was very happy and said, \"Why felt the ball in their tree. They w",
+        "new_bytes": 120
+      },
+      "decode_before": {
+        "512": {
+          "context_length": 512,
+          "decode_tokens": 48,
+          "elapsed_s": 0.03789252298884094,
+          "decode_tok_s": 1266.7406710853124,
+          "ms_per_token": 0.7894275622675195,
+          "state_mem_kb": 107.5
+        },
+        "2048": {
+          "context_length": 2048,
+          "decode_tokens": 48,
+          "elapsed_s": 0.03771474401582964,
+          "decode_tok_s": 1272.7118068162795,
+          "ms_per_token": 0.7857238336631175,
+          "state_mem_kb": 107.5
+        },
+        "4096": {
+          "context_length": 4096,
+          "decode_tokens": 48,
+          "elapsed_s": 0.03709291201084852,
+          "decode_tok_s": 1294.047768100857,
+          "ms_per_token": 0.7727690002260109,
+          "state_mem_kb": 107.5
+        }
+      },
+      "consolidation": {
+        "params_before": 2047712,
+        "params_after": 1862112,
+        "active_before": 1310432,
+        "active_after": 1309152,
+        "mc_before": [
+          16,
+          16,
+          16,
+          16
+        ],
+        "mc_after": [
+          14,
+          14,
+          14,
+          14
+        ],
+        "probe_loss_before": 1.0670634806156158,
+        "probe_loss_after": 1.15996715426445,
+        "killed": 8,
+        "checks": 32,
+        "spared": 0,
+        "elapsed_s": 25.680326019006316,
+        "tau": 0.02,
+        "cap_per_layer": 2,
+        "cand_k": 4,
+        "replay_steps": 8,
+        "replay_lr": 0.000225,
+        "param_shrink_rate": 0.09063774593302187,
+        "active_shrink_rate": 0.0009767771238797796
+      },
+      "eval_after": {
+        "loss": 1.1846056133508682,
+        "ppl": 3.2693971605793086,
+        "bpb": 1.7090246437905265
+      },
+      "decode_after": {
+        "512": {
+          "context_length": 512,
+          "decode_tokens": 48,
+          "elapsed_s": 0.03722573499544524,
+          "decode_tok_s": 1289.430551361123,
+          "ms_per_token": 0.7755361457384424,
+          "state_mem_kb": 107.5
+        },
+        "2048": {
+          "context_length": 2048,
+          "decode_tokens": 48,
+          "elapsed_s": 0.036987963976571336,
+          "decode_tok_s": 1297.719442746398,
+          "ms_per_token": 0.7705825828452362,
+          "state_mem_kb": 107.5
+        },
+        "4096": {
+          "context_length": 4096,
+          "decode_tokens": 48,
+          "elapsed_s": 0.03627290899748914,
+          "decode_tok_s": 1323.3016409939062,
+          "ms_per_token": 0.755685604114357,
+          "state_mem_kb": 107.5
+        }
+      }
+    },
+    "brain_hybrid": {
+      "config": {
+        "arch": "brain_hybrid",
+        "vocab_size": 256,
+        "d_model": 160,
+        "n_layers": 4,
+        "n_heads": 4,
+        "d_ff": 448,
+        "n_microcolumns": 16,
+        "d_mc": 48,
+        "top_k": 8,
+        "window_size": 128,
+        "hybrid_attn_layers": [
+          2
+        ],
+        "chunk_size": 32,
+        "max_seq_len": 8192,
+        "dropout": 0.0
+      },
+      "params": {
+        "total_params": 2019984,
+        "active_params": 1282704
+      },
+      "microcolumns": [
+        14,
+        14,
+        14,
+        14
+      ],
+      "train": {
+        "steps": 350,
+        "final_loss": 1.0883158445358276,
+        "elapsed_s": 73.00658678001491,
+        "tokens": 1433600,
+        "tok_per_s": 19636.584358062864,
+        "history": [
+          {
+            "step": 1,
+            "loss": 5.536343574523926
+          },
+          {
+            "step": 43,
+            "loss": 1.8543672561645508
+          },
+          {
+            "step": 86,
+            "loss": 1.4623348712921143
+          },
+          {
+            "step": 129,
+            "loss": 1.29806649684906
+          },
+          {
+            "step": 172,
+            "loss": 1.195311188697815
+          },
+          {
+            "step": 215,
+            "loss": 1.2285205125808716
+          },
+          {
+            "step": 258,
+            "loss": 1.0912023782730103
+          },
+          {
+            "step": 301,
+            "loss": 1.1512192487716675
+          },
+          {
+            "step": 344,
+            "loss": 1.0736440420150757
+          },
+          {
+            "step": 350,
+            "loss": 1.0883158445358276
+          }
+        ],
+        "warmup_steps": 18,
+        "weight_decay": 0.05,
+        "grad_clip": 1.0,
+        "replay_samples": 128
+      },
+      "eval_before": {
+        "loss": 1.0899390876293182,
+        "ppl": 2.9740929079958858,
+        "bpb": 1.572449716593859
+      },
+      "sample": {
+        "prompt": "Once upon a time, a little ",
+        "text": "Once upon a time, a little boy named Same and jump on tpexpected to play. He was happy him in the swingir under. They played with his friends and f",
+        "continuation": "boy named Same and jump on tpexpected to play. He was happy him in the swingir under. They played with his friends and f",
+        "new_bytes": 120
+      },
+      "decode_before": {
+        "512": {
+          "context_length": 512,
+          "decode_tokens": 48,
+          "elapsed_s": 0.03647436699247919,
+          "decode_tok_s": 1315.992680829727,
+          "ms_per_token": 0.7598826456766498,
+          "state_mem_kb": 240.625
+        },
+        "2048": {
+          "context_length": 2048,
+          "decode_tokens": 48,
+          "elapsed_s": 0.036504961986793205,
+          "decode_tok_s": 1314.8897406704732,
+          "ms_per_token": 0.7605200413915251,
+          "state_mem_kb": 240.625
+        },
+        "4096": {
+          "context_length": 4096,
+          "decode_tokens": 48,
+          "elapsed_s": 0.03558676899410784,
+          "decode_tok_s": 1348.8159042465315,
+          "ms_per_token": 0.74139102071058,
+          "state_mem_kb": 240.625
+        }
+      },
+      "consolidation": {
+        "params_before": 2019984,
+        "params_after": 1834384,
+        "active_before": 1282704,
+        "active_after": 1281424,
+        "mc_before": [
+          16,
+          16,
+          16,
+          16
+        ],
+        "mc_after": [
+          14,
+          14,
+          14,
+          14
+        ],
+        "probe_loss_before": 1.06923209130764,
+        "probe_loss_after": 1.1760748326778412,
+        "killed": 8,
+        "checks": 32,
+        "spared": 0,
+        "elapsed_s": 23.492609403998358,
+        "tau": 0.02,
+        "cap_per_layer": 2,
+        "cand_k": 4,
+        "replay_steps": 8,
+        "replay_lr": 0.000225,
+        "param_shrink_rate": 0.09188191589636352,
+        "active_shrink_rate": 0.0009978919532487307
+      },
+      "eval_after": {
+        "loss": 1.1955144107341766,
+        "ppl": 3.3052575932458392,
+        "bpb": 1.724762711677488
+      },
+      "decode_after": {
+        "512": {
+          "context_length": 512,
+          "decode_tokens": 48,
+          "elapsed_s": 0.037984158989274874,
+          "decode_tok_s": 1263.6846853329878,
+          "ms_per_token": 0.7913366456098933,
+          "state_mem_kb": 240.625
+        },
+        "2048": {
+          "context_length": 2048,
+          "decode_tokens": 48,
+          "elapsed_s": 0.037613855995005,
+          "decode_tok_s": 1276.1254790355515,
+          "ms_per_token": 0.7836219998959374,
+          "state_mem_kb": 240.625
+        },
+        "4096": {
+          "context_length": 4096,
+          "decode_tokens": 48,
+          "elapsed_s": 0.036840956017840654,
+          "decode_tok_s": 1302.8977851919872,
+          "ms_per_token": 0.767519917038347,
+          "state_mem_kb": 240.625
+        }
+      }
+    }
+  }
+}
