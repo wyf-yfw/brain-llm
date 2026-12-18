@@ -502,12 +502,22 @@ def _make_episode(rng: np.random.Generator, train_arr: np.ndarray,
 
 
 def synth_sample(rng: np.random.Generator, train_arr: np.ndarray, seq_len: int,
-                 return_mask: bool = False, pack_curriculum: bool = False):
+                 return_mask: bool = False, pack_curriculum: bool = False,
+                 step_frac: float = 1.0):
     target = int(seq_len) + 1
     buf = bytearray()
     ans_spans: List[Tuple[int, int]] = []
-    if pack_curriculum and rng.random() < 0.55:
-        hi = max(16, min(160, target // 3))
+    if pack_curriculum:
+        if step_frac < 0.30:
+            pack_p, hi_cap = 0.80, 64
+        elif step_frac < 0.70:
+            pack_p, hi_cap = 0.65, 180
+        else:
+            pack_p, hi_cap = 0.50, 180
+    else:
+        pack_p, hi_cap = 0.0, 0
+    if pack_curriculum and rng.random() < pack_p:
+        hi = max(16, min(hi_cap, target // 3))
         while len(buf) < target - 54:
             flen = int(rng.integers(4, hi + 1))
             seg, off = _make_episode(rng, train_arr, flen, target, False, niah_prob=0.65)
@@ -567,11 +577,13 @@ def train_model(model: BrainLM, args: argparse.Namespace, train_arr: np.ndarray,
     steps = int(args.steps)
     warmup = max(1, int(round(0.05 * steps)))
 
+    min_lr_ratio = 0.05 if getattr(args, "init_dir", "") else 0.0
+
     def lr_lambda(step: int) -> float:
         if step < warmup:
             return float(step + 1) / float(warmup)
         progress = float(step - warmup) / float(max(1, steps - warmup))
-        return max(0.0, 0.5 * (1.0 + math.cos(math.pi * progress)))
+        return max(min_lr_ratio, 0.5 * (1.0 + math.cos(math.pi * progress)))
 
     scheduler = LambdaLR(optimizer, lr_lambda)
     rng = np.random.default_rng([int(args.seed), 7])
@@ -584,6 +596,7 @@ def train_model(model: BrainLM, args: argparse.Namespace, train_arr: np.ndarray,
     answer_boost = float(args.answer_boost)
     pack_synth = bool(getattr(args, "pack_synth", False))
     for step in range(steps):
+        step_frac = float(step) / float(max(1, steps - 1))
         xs = np.empty((bs, sl), dtype=np.int64)
         ys = np.empty((bs, sl), dtype=np.int64)
         weights = np.ones((bs, sl), dtype=np.float32)
@@ -591,7 +604,8 @@ def train_model(model: BrainLM, args: argparse.Namespace, train_arr: np.ndarray,
         for i in range(bs):
             if rng.random() < synth_prob:
                 arr, mask = synth_sample(
-                    rng, train_arr, sl, return_mask=True, pack_curriculum=pack_synth,
+                    rng, train_arr, sl, return_mask=True,
+                    pack_curriculum=pack_synth, step_frac=step_frac,
                 )
                 ans = mask[1:sl + 1] > 0
                 synth_mask[i] = ans
@@ -1234,12 +1248,19 @@ def main(argv: Optional[List[str]] = None) -> int:
             "test3_dual_story": t3,
             "test4_nmr_consolidation": t4,
         }
+        partial_path = args.out_json + ".partial"
+        os.makedirs(os.path.dirname(os.path.abspath(partial_path)), exist_ok=True)
+        with open(partial_path, "w", encoding="utf-8") as f:
+            json.dump(results, f, indent=2, ensure_ascii=False)
         del model, replay
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
+    os.makedirs(os.path.dirname(os.path.abspath(args.out_json)), exist_ok=True)
     with open(args.out_json, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2, ensure_ascii=False)
+    if os.path.exists(args.out_json + ".partial"):
+        os.remove(args.out_json + ".partial")
     print(f"\nSaved JSON: {args.out_json}")
     print(f"Saved checkpoints: {args.save_dir}")
     return 0
