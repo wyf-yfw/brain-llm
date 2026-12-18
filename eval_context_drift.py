@@ -74,7 +74,13 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--niah-lengths", default="128,256,512,1024,4096,16384,65536,131072,262144")
     p.add_argument("--niah-trials", type=int, default=12)
     p.add_argument("--save-dir", default="checkpoints_drift")
+    p.add_argument("--init-dir", default="")
     p.add_argument("--skip-train", action="store_true")
+    p.add_argument("--synth-prob", type=float, default=0.2)
+    p.add_argument("--answer-boost", type=float, default=1.0)
+    p.add_argument("--skip-test1", action="store_true")
+    p.add_argument("--skip-test3", action="store_true")
+    p.add_argument("--skip-test4", action="store_true")
     p.add_argument("--out-json", default="results/context_drift.json")
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args(argv)
@@ -92,6 +98,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         raise SystemExit("--niah-lengths must be positive ints")
     if args.steps <= 0 or args.batch_size <= 0 or args.seq_len <= 0:
         raise SystemExit("steps/batch-size/seq-len must be positive")
+    if not (0.0 <= float(args.synth_prob) <= 1.0):
+        raise SystemExit("--synth-prob must be in [0.0, 1.0]")
+    if not (float(args.answer_boost) >= 1.0):
+        raise SystemExit("--answer-boost must be >= 1.0")
     return args
 
 
@@ -456,7 +466,8 @@ def _slice(rng: np.random.Generator, arr: np.ndarray, n: int) -> bytes:
     return a[s:s + n].tobytes()
 
 
-def synth_sample(rng: np.random.Generator, train_arr: np.ndarray, seq_len: int) -> np.ndarray:
+def synth_sample(rng: np.random.Generator, train_arr: np.ndarray, seq_len: int,
+                 return_mask: bool = False):
     target = int(seq_len) + 1
     if rng.random() < 0.6:
         code = _code(rng, False)
@@ -467,6 +478,7 @@ def synth_sample(rng: np.random.Generator, train_arr: np.ndarray, seq_len: int) 
         max_fill = max(0, target - fixed)
         flen = min(int(rng.integers(32, 341)), max_fill) if max_fill >= 32 else max_fill
         text = head + _slice(rng, train_arr, flen) + qpre + suffix
+        suffix_start = len(head) + flen + len(qpre)
     else:
         ids = rng.choice(len(TRAIN_OBJS), size=2, replace=False)
         oa, ob = TRAIN_OBJS[int(ids[0])], TRAIN_OBJS[int(ids[1])]
@@ -481,11 +493,19 @@ def synth_sample(rng: np.random.Generator, train_arr: np.ndarray, seq_len: int) 
         max_fill = max(0, target - fixed)
         flen = min(int(rng.integers(32, 341)), max_fill) if max_fill >= 32 else max_fill
         text = head + _slice(rng, train_arr, flen) + qpre + suffix
+        suffix_start = len(head) + flen + len(qpre)
     arr = np.frombuffer(text, dtype=np.uint8).copy()
     if arr.shape[0] < target:
         pad = np.frombuffer(_slice(rng, train_arr, target - arr.shape[0]), dtype=np.uint8)
         arr = np.concatenate([arr, pad])
-    return arr[:target].astype(np.uint8)
+    arr = arr[:target].astype(np.uint8)
+    if not return_mask:
+        return arr
+    mask = np.zeros(target, dtype=np.uint8)
+    start = max(0, min(int(suffix_start), target))
+    end = max(start, min(target, int(suffix_start) + 4))
+    mask[start:end] = 1
+    return arr, mask
 
 
 def prepare_data(args: argparse.Namespace, device: torch.device) -> Dict[str, Any]:
@@ -538,12 +558,19 @@ def train_model(model: BrainLM, args: argparse.Namespace, train_arr: np.ndarray,
     history = []
     log_every = max(1, steps // 5)
     bs, sl = int(args.batch_size), int(args.seq_len)
+    synth_prob = float(args.synth_prob)
+    answer_boost = float(args.answer_boost)
     for step in range(steps):
         xs = np.empty((bs, sl), dtype=np.int64)
         ys = np.empty((bs, sl), dtype=np.int64)
+        weights = np.ones((bs, sl), dtype=np.float32)
+        synth_mask = np.zeros((bs, sl), dtype=bool)
         for i in range(bs):
-            if rng.random() < 0.2:
-                arr = synth_sample(rng, train_arr, sl)
+            if rng.random() < synth_prob:
+                arr, mask = synth_sample(rng, train_arr, sl, return_mask=True)
+                ans = mask[1:sl + 1] > 0
+                synth_mask[i] = ans
+                weights[i][ans] = answer_boost
             else:
                 start = int(rng.integers(0, train_arr.shape[0] - sl - 1))
                 arr = train_arr[start:start + sl + 1]
@@ -551,10 +578,19 @@ def train_model(model: BrainLM, args: argparse.Namespace, train_arr: np.ndarray,
             ys[i] = arr[1:sl + 1]
         x = torch.from_numpy(xs).to(device=device, dtype=torch.long)
         y = torch.from_numpy(ys).to(device=device, dtype=torch.long)
+        weights_t = torch.from_numpy(weights).to(device=device, dtype=torch.float32)
         optimizer.zero_grad(set_to_none=True)
         if device.type == "cuda":
             with amp_context(device, dtype):
-                _, loss_t = model(x, y)
+                logits, _ = model(x)
+        else:
+            logits, _ = model(x)
+        ce = F.cross_entropy(
+            logits.reshape(-1, logits.size(-1)).float(),
+            y.reshape(-1), reduction="none",
+        )
+        loss_t = (ce * weights_t.reshape(-1)).sum() / ce.numel()
+        if device.type == "cuda":
             if scaler is not None and scaler.is_enabled():
                 scaler.scale(loss_t).backward()
                 scaler.unscale_(optimizer)
@@ -566,7 +602,6 @@ def train_model(model: BrainLM, args: argparse.Namespace, train_arr: np.ndarray,
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 optimizer.step()
         else:
-            _, loss_t = model(x, y)
             loss_t.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
@@ -576,10 +611,21 @@ def train_model(model: BrainLM, args: argparse.Namespace, train_arr: np.ndarray,
         if replay is not None and step % 4 == 0:
             replay.add_batch(x, y, last_loss, max_add=2)
         if step == 0 or step == steps - 1 or (step + 1) % log_every == 0:
-            history.append({"step": step + 1, "loss": last_loss})
+            entry: Dict[str, Any] = {"step": step + 1, "loss": last_loss}
+            extra = ""
+            if bool(synth_mask.any()):
+                with torch.no_grad():
+                    sel = torch.from_numpy(synth_mask).to(device=device).reshape(-1)
+                    synth_loss = float(ce.detach().reshape(-1)[sel].mean().item())
+                    preds = logits.detach().reshape(-1, logits.size(-1)).argmax(dim=-1)
+                    synth_acc = float((preds[sel] == y.reshape(-1)[sel]).float().mean().item())
+                entry["synth_answer_loss"] = synth_loss
+                entry["synth_answer_acc"] = synth_acc
+                extra = f" synth_loss={synth_loss:.4f} synth_acc={synth_acc:.2f}"
+            history.append(entry)
             print(f"    [train] step {step + 1:>4}/{steps} loss={last_loss:.4f} "
-                  f"lr={scheduler.get_last_lr()[0]:.2e} elapsed={time.perf_counter() - t0:.1f}s",
-                  flush=True)
+                  f"lr={scheduler.get_last_lr()[0]:.2e} elapsed={time.perf_counter() - t0:.1f}s"
+                  f"{extra}", flush=True)
     elapsed = max(time.perf_counter() - t0, 1e-9)
     del optimizer, scheduler
     if device.type == "cuda":
@@ -953,13 +999,16 @@ def test4_nmr_consolidation(model: BrainLM, data: Dict[str, Any],
 # ----------------------------------------------------------------------
 def print_tables(arch: str, t1: Dict, t2: Dict, t3: Dict, t4: Dict) -> None:
     print(f"\n### {arch} — Test 1: streaming BPB drift")
-    print("| Length | Segment | BPB | Elapsed (s) | Peak GPU (MB) | Status |")
-    print("|---:|---|---:|---:|---:|---|")
-    for L, r in t1.items():
-        if r.get("oom"):
-            print(f"| {L} | {r['range'][0]}..{r['range'][1]} | OOM | {r.get('elapsed_s', 0):.1f} | {r.get('peak_mem_mb', 0):.1f} | OOM |")
-        else:
-            print(f"| {L} | {r['range'][0]}..{r['range'][1]} | {r['bpb']:.4f} | {r['elapsed_s']:.1f} | {r['peak_mem_mb']:.1f} | ok |")
+    if t1.get("skipped"):
+        print(f"- skipped ({t1.get('reason', 'skipped')})")
+    else:
+        print("| Length | Segment | BPB | Elapsed (s) | Peak GPU (MB) | Status |")
+        print("|---:|---|---:|---:|---:|---|")
+        for L, r in t1.items():
+            if r.get("oom"):
+                print(f"| {L} | {r['range'][0]}..{r['range'][1]} | OOM | {r.get('elapsed_s', 0):.1f} | {r.get('peak_mem_mb', 0):.1f} | OOM |")
+            else:
+                print(f"| {L} | {r['range'][0]}..{r['range'][1]} | {r['bpb']:.4f} | {r['elapsed_s']:.1f} | {r['peak_mem_mb']:.1f} | ok |")
     print(f"\n### {arch} — Test 2: NIAH exact recall")
     print("| Length | Trials | Exact Match % | Mean target logP | Time (s) | Peak GPU (MB) | Status |")
     print("|---:|---:|---:|---:|---:|---:|---|")
@@ -969,14 +1018,20 @@ def print_tables(arch: str, t1: Dict, t2: Dict, t3: Dict, t4: Dict) -> None:
         else:
             print(f"| {L} | {r['trials']} | {r['exact_match_pct']:.2f} | {r['mean_target_logprob']:+.4f} | {r['elapsed_s']:.1f} | {r['peak_mem_mb']:.1f} | ok |")
     print(f"\n### {arch} — Test 3: dual-story cross-talk")
-    print("| Length | Trials | OBJ_A hit % | OBJ_B cross-talk % | Mean logP(A)-logP(B) | Time (s) | Status |")
-    print("|---:|---:|---:|---:|---:|---:|---|")
-    for L, r in t3.items():
-        if r.get("oom"):
-            print(f"| {L} | {r.get('trials', 0)} | OOM | OOM | OOM | {r.get('elapsed_s', 0):.1f} | OOM |")
-        else:
-            print(f"| {L} | {r['trials']} | {r['obj_a_hit_pct']:.2f} | {r['obj_b_crosstalk_pct']:.2f} | {r['mean_logp_diff']:+.4f} | {r['elapsed_s']:.1f} | ok |")
+    if t3.get("skipped"):
+        print(f"- skipped ({t3.get('reason', 'skipped')})")
+    else:
+        print("| Length | Trials | OBJ_A hit % | OBJ_B cross-talk % | Mean logP(A)-logP(B) | Time (s) | Status |")
+        print("|---:|---:|---:|---:|---:|---:|---|")
+        for L, r in t3.items():
+            if r.get("oom"):
+                print(f"| {L} | {r.get('trials', 0)} | OOM | OOM | OOM | {r.get('elapsed_s', 0):.1f} | OOM |")
+            else:
+                print(f"| {L} | {r['trials']} | {r['obj_a_hit_pct']:.2f} | {r['obj_b_crosstalk_pct']:.2f} | {r['mean_logp_diff']:+.4f} | {r['elapsed_s']:.1f} | ok |")
     print(f"\n### {arch} — Test 4: 8192 Delta NMR + sleep_consolidate")
+    if t4.get("skipped"):
+        print(f"- skipped ({t4.get('reason', 'skipped')})")
+        return
     nmr = t4.get("nmr") or {}
     if nmr.get("skipped"):
         print(f"- NMR: skipped ({nmr['skipped']})")
@@ -1009,6 +1064,12 @@ def print_tables(arch: str, t1: Dict, t2: Dict, t3: Dict, t4: Dict) -> None:
 # ----------------------------------------------------------------------
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
+    if not args.skip_train and args.init_dir:
+        if os.path.abspath(args.init_dir) == os.path.abspath(args.save_dir):
+            raise SystemExit(
+                "--init-dir and --save-dir must be different directories "
+                f"(both resolve to {os.path.abspath(args.save_dir)})"
+            )
     device, dtype, runtime_info = setup_runtime()
     self_check = run_self_check()
     print(f"device={runtime_info['device']} dtype={runtime_info['dtype']} "
@@ -1031,6 +1092,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             "eval_lengths": args.eval_lengths, "niah_lengths": args.niah_lengths,
             "niah_trials": int(args.niah_trials),
             "skip_train": bool(args.skip_train),
+            "init_dir": str(args.init_dir),
+            "synth_prob": float(args.synth_prob),
+            "answer_boost": float(args.answer_boost),
+            "skip_test1": bool(args.skip_test1),
+            "skip_test3": bool(args.skip_test3),
+            "skip_test4": bool(args.skip_test4),
             "device": runtime_info["device"], "device_name": runtime_info["device_name"],
             "dtype": runtime_info["dtype"], "runtime": runtime_info,
             "dataset": {
@@ -1064,12 +1131,38 @@ def main(argv: Optional[List[str]] = None) -> int:
             replay = replay_from_dict(ckpt.get("replay_buf"), seed=int(args.seed))
             train_stats = {"loaded_from": ckpt_path}
         else:
-            cfg = get_preset(args.preset, arch)
-            model = BrainLM(cfg).to(device)
-            is_brain = arch.startswith("brain")
-            replay = HippocampalReplayBuffer(capacity=128, seed=int(args.seed)) if is_brain else None
+            init_path = os.path.join(args.init_dir, f"{arch}.pt") if args.init_dir else None
+            if init_path is not None:
+                if not os.path.isfile(init_path):
+                    raise SystemExit(f"--init-dir checkpoint missing: {init_path}")
+                ckpt = torch.load(init_path, map_location=device, weights_only=False)
+                if not isinstance(ckpt, dict) or not ckpt.get("config"):
+                    raise SystemExit(f"--init-dir checkpoint missing config: {init_path}")
+                cfg = ModelConfig(**ckpt["config"])
+                if cfg.arch != arch:
+                    raise SystemExit(
+                        f"checkpoint arch mismatch for {arch}: "
+                        f"{init_path} has arch={cfg.arch!r}"
+                    )
+                if not ckpt.get("state_dict"):
+                    raise SystemExit(f"--init-dir checkpoint missing state_dict: {init_path}")
+                model = BrainLM(cfg).to(device)
+                model.load_state_dict(ckpt["state_dict"], strict=True)
+                if arch.startswith("brain"):
+                    replay = replay_from_dict(ckpt.get("replay_buf"), seed=int(args.seed))
+                    if replay is None:
+                        replay = HippocampalReplayBuffer(capacity=128, seed=int(args.seed))
+                else:
+                    replay = None
+            else:
+                cfg = get_preset(args.preset, arch)
+                model = BrainLM(cfg).to(device)
+                is_brain = arch.startswith("brain")
+                replay = HippocampalReplayBuffer(capacity=128, seed=int(args.seed)) if is_brain else None
             scaler = make_grad_scaler(device, dtype)
             train_stats = train_model(model, args, data["train"], device, dtype, scaler, replay)
+            if init_path is not None:
+                train_stats["initialized_from"] = init_path
             torch.save({
                 "arch": arch, "config": dict(cfg.__dict__),
                 "state_dict": model.state_dict(),
@@ -1084,13 +1177,26 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"  params: total={params['total_params']:,} active={params['active_params']:,} "
               f"mc={model.microcolumn_counts()}")
 
-        t1 = test1_stream_bpb(model, data["val_eval"], args.eval_lengths, device, dtype)
+        if args.skip_test1:
+            t1 = {"skipped": True, "reason": "--skip-test1"}
+            print("[test1] skipped (--skip-test1)", flush=True)
+        else:
+            t1 = test1_stream_bpb(model, data["val_eval"], args.eval_lengths, device, dtype)
         t2 = test2_niah(model, data["val_eval"], args.niah_lengths,
                         args.niah_trials, device, dtype, args.seed)
-        t3 = test3_dual_story(model, data["val_eval"], DUAL_LENGTHS,
-                              max(args.niah_lengths), args.niah_trials,
-                              device, dtype, args.seed)
-        t4 = test4_nmr_consolidation(model, data, replay, args, device, dtype)
+        if args.skip_test3:
+            t3 = {"skipped": True, "reason": "--skip-test3"}
+            print("[test3] skipped (--skip-test3)", flush=True)
+        else:
+            t3 = test3_dual_story(model, data["val_eval"], DUAL_LENGTHS,
+                                  max(args.niah_lengths), args.niah_trials,
+                                  device, dtype, args.seed)
+        if args.skip_test4:
+            t4 = {"skipped": True, "reason": "--skip-test4",
+                  "nmr": None, "consolidation": None}
+            print("[test4] skipped (--skip-test4)", flush=True)
+        else:
+            t4 = test4_nmr_consolidation(model, data, replay, args, device, dtype)
         print_tables(arch, t1, t2, t3, t4)
         results["archs"][arch] = {
             "config": dict(cfg.__dict__),
